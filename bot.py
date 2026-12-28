@@ -26,6 +26,7 @@ The API key comes from PREDICTED_API_KEY, else PREDICTED_KEY_FILE, else
 """
 
 import argparse
+import http.client
 import json
 import math
 import os
@@ -54,6 +55,7 @@ MAX_GROSS_FRACTION = 0.12      # all open positions together, of equity
 STOP_LOSS = 0.004              # close at -0.40% from average cost
 TAKE_PROFIT = 0.006            # close at +0.60% from average cost
 ENTRY_Z = 1.6                  # |z-score| needed to open a position
+MIN_ENTRY_DEVIATION = 0.0008   # ...and at least 8 bps from the mean
 MIN_FILLS_TARGET = 10          # race gate: at least ten fills in window
 DAILY_LOSS_BRAKE = 0.02        # flatten + stop for the day at -2% equity
 MAX_HOLD_SECONDS = 20 * 3600   # never carry a position longer than this
@@ -108,18 +110,35 @@ class Api:
         if payload is not None:
             data = json.dumps(payload).encode()
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        try:
-            with self.opener.open(req, timeout=30) as resp:
-                return resp.status, json.loads(resp.read().decode() or "{}")
-        except urllib.error.HTTPError as err:
-            body = err.read().decode(errors="replace")
+        # GETs are idempotent, so a truncated response (the big
+        # instruments payload is prone to IncompleteRead through a
+        # proxy) is worth retrying; a POST order is never retried,
+        # because a retry could place the same order twice.
+        attempts = 3 if method == "GET" else 1
+        for attempt in range(attempts):
+            req = urllib.request.Request(
+                url, data=data, headers=headers, method=method)
             try:
-                return err.code, json.loads(body or "{}")
-            except json.JSONDecodeError:
-                return err.code, {"code": "http_error", "message": body[:300]}
-        except (urllib.error.URLError, TimeoutError, OSError) as err:
-            return 0, {"code": "network", "message": str(err)}
+                with self.opener.open(req, timeout=30) as resp:
+                    return resp.status, json.loads(
+                        resp.read().decode() or "{}")
+            except urllib.error.HTTPError as err:
+                body = err.read().decode(errors="replace")
+                try:
+                    return err.code, json.loads(body or "{}")
+                except json.JSONDecodeError:
+                    return err.code, {"code": "http_error",
+                                      "message": body[:300]}
+            except (urllib.error.URLError, TimeoutError, OSError,
+                    http.client.HTTPException) as err:
+                # IncompleteRead / RemoteDisconnected land here: a
+                # truncated response must degrade to "no data this
+                # cycle", never kill the whole cycle (observed live
+                # against the prices and instruments feeds).
+                if attempt + 1 < attempts:
+                    time.sleep(1 + attempt)
+                    continue
+                return 0, {"code": "network", "message": str(err)}
 
     def get(self, path):
         return self.request("GET", path)
@@ -189,7 +208,9 @@ def fetch_prices(api, symbol):
             prices.append(float(point["price"]))
         except (KeyError, TypeError, ValueError):
             continue
-    return [p for p in prices if p > 0]
+    # NaN/inf would silently poison the mean and sigma downstream
+    # (every comparison against NaN is False), so drop them here.
+    return [p for p in prices if p > 0 and math.isfinite(p)]
 
 
 def zscore(prices):
@@ -204,7 +225,17 @@ def zscore(prices):
     mean = sum(window) / len(window)
     variance = sum((p - mean) ** 2 for p in window) / len(window)
     sigma = math.sqrt(variance)
-    if sigma <= 0 or mean <= 0:
+    if sigma <= 0 or mean <= 0 or not math.isfinite(sigma):
+        return None
+    # A single-tick jump over 0.60% in a major pair is a bad tick or a
+    # news shock, not a stretch to fade: stand aside for one cycle and
+    # let the next print confirm the level before risking equity.
+    if abs(window[-1] - window[-2]) / window[-2] > 0.006:
+        return None
+    # Likewise, if the window itself is wildly volatile (sigma over 1%
+    # of the mean) the z-score is noise; the MPPM score punishes that
+    # kind of day far more than it rewards catching the reversion.
+    if sigma / mean > 0.01:
         return None
     return (window[-1] - mean) / sigma, mean, window[-1]
 
@@ -391,8 +422,19 @@ class Bot:
     def maybe_open(self, symbol, instrument, reading, equity, gross_so_far):
         """Open one small clip when a pair is stretched; returns notional."""
         z, mean, last = reading
+        if not (math.isfinite(equity) and equity > 0
+                and math.isfinite(last) and last > 0 and mean > 0):
+            log(f"{symbol} bad equity/price inputs; no trade")
+            return 0.0
         if abs(z) < ENTRY_Z:
             log(f"{symbol} z={z:.2f} inside band; no trade")
+            return 0.0
+        deviation = abs(last - mean) / mean
+        if deviation < MIN_ENTRY_DEVIATION:
+            # Stretched in z terms but only a few bps in price terms:
+            # the spread would eat the reversion before it starts.
+            log(f"{symbol} z={z:.2f} but deviation {deviation:.2%} "
+                f"< {MIN_ENTRY_DEVIATION:.2%}; no trade")
             return 0.0
         if gross_so_far >= equity * MAX_GROSS_FRACTION:
             log(f"{symbol} z={z:.2f} but gross cap reached; no trade")

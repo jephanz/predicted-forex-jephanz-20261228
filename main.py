@@ -35,11 +35,33 @@ def main():
     if not os.path.isfile(src):
         print(f"missing bind receipt: {src}", file=sys.stderr)
         return 1
+    src_size = os.path.getsize(src)
+    if src_size <= 0:
+        # An empty receipt can never verify; fail loudly instead of
+        # handing the grader a zero-byte file that looks like success.
+        print(f"empty bind receipt: {src}", file=sys.stderr)
+        return 1
     dst = destination_path()
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     # copyfile moves the bytes unchanged: no re-serialising, no newline
     # games, so the receipt signature covers exactly what we ship.
-    shutil.copyfile(src, dst)
+    # Copy to a sibling temp file first, then rename, so a crash or a
+    # full disk mid-copy never leaves a truncated PREDICTED.json at the
+    # destination for the grader to read.
+    tmp = dst + ".tmp"
+    try:
+        shutil.copyfile(src, tmp)
+        if os.path.getsize(tmp) != src_size:
+            print(
+                f"copy size mismatch: {src} ({src_size} bytes) -> "
+                f"{tmp} ({os.path.getsize(tmp)} bytes)",
+                file=sys.stderr,
+            )
+            return 1
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     print(f"copied {src} -> {dst} ({os.path.getsize(dst)} bytes)")
     return 0
 
