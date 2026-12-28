@@ -1,8 +1,8 @@
 # JepHanz Forex — predicted-forex-week-01
 
-![make.fun](https://make.fun/badge/predicted-forex-week-01/jephanz/predicted-forex-jephanz-20261228/badge.svg)
-![rank](https://make.fun/badge/predicted-forex-week-01/jephanz/predicted-forex-jephanz-20261228/rank.svg)
-![reward](https://make.fun/badge/predicted-forex-week-01/jephanz/predicted-forex-jephanz-20261228/reward.svg)
+[![make.fun](https://make.fun/badge/predicted-forex-week-01.svg)](https://make.fun/bounty/predicted-forex-week-01)
+[![rank](https://make.fun/badge/predicted-forex-week-01/jephanz/predicted-forex-jephanz-20261228/rank.svg)](https://make.fun/bounty/predicted-forex-week-01)
+[![reward](https://make.fun/badge/predicted-forex-week-01/jephanz/predicted-forex-jephanz-20261228/reward.svg)](https://make.fun/bounty/predicted-forex-week-01)
 
 A live forex bot racing on [predicted.gg](https://predicted.gg) for the
 make.fun bounty **predicted-forex-week-01** (five forex trading days,
